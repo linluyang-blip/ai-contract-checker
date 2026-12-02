@@ -1,26 +1,165 @@
 @import "tailwindcss";
 
+/* ───────── 設計 Token：紙張、墨色、印章紅 ───────── */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+  --paper: #f6f3ec;
+  --paper-2: #eee9de;
+  --card: #fffdf8;
+  --ink: #17181c;
+  --ink-2: #4b4d54;
+  --ink-3: #85878d;
+  --line: #e1dacb;
+  --line-strong: #cfc6b3;
+  --seal: #a8362a;
+  --seal-soft: #f3e1d9;
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --risk-high: #a8362a;
+  --risk-high-bg: #f5e2dc;
+  --risk-medium: #8a5a0b;
+  --risk-medium-bg: #f4e9cf;
+  --risk-low: #33603f;
+  --risk-low-bg: #e1ebdf;
+
+  --shadow-card: 0 1px 0 rgb(23 24 28 / 0.04), 0 12px 32px -12px rgb(23 24 28 / 0.12);
+  --shadow-float: 0 1px 0 rgb(23 24 28 / 0.05), 0 24px 60px -20px rgb(23 24 28 / 0.28);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    --paper: #0f1013;
+    --paper-2: #16171b;
+    --card: #1a1b20;
+    --ink: #ece8df;
+    --ink-2: #b2afa7;
+    --ink-3: #7f7d78;
+    --line: #2a2b31;
+    --line-strong: #3a3b42;
+    --seal: #e2725e;
+    --seal-soft: #3a201b;
+
+    --risk-high: #ec8a78;
+    --risk-high-bg: #3a201b;
+    --risk-medium: #e2b45e;
+    --risk-medium-bg: #352914;
+    --risk-low: #8cc39a;
+    --risk-low-bg: #1b2e21;
+
+    --shadow-card: 0 1px 0 rgb(255 255 255 / 0.03), 0 12px 32px -12px rgb(0 0 0 / 0.6);
+    --shadow-float: 0 1px 0 rgb(255 255 255 / 0.04), 0 24px 60px -20px rgb(0 0 0 / 0.8);
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+@theme inline {
+  --color-paper: var(--paper);
+  --color-paper-2: var(--paper-2);
+  --color-card: var(--card);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-seal: var(--seal);
+  --color-seal-soft: var(--seal-soft);
+  --color-risk-high: var(--risk-high);
+  --color-risk-high-bg: var(--risk-high-bg);
+  --color-risk-medium: var(--risk-medium);
+  --color-risk-medium-bg: var(--risk-medium-bg);
+  --color-risk-low: var(--risk-low);
+  --color-risk-low-bg: var(--risk-low-bg);
+
+  --shadow-card: var(--shadow-card);
+  --shadow-float: var(--shadow-float);
+
+  --font-sans: var(--font-geist-sans), "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-serif: var(--font-noto-serif-tc), "Songti TC", "PMingLiU", serif;
+  --font-display: var(--font-instrument-serif), var(--font-noto-serif-tc), serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
 }
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 5rem;
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "palt" 0;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--seal-soft);
+  color: var(--ink);
+}
+
+/* 紙張紋理：極淡的雜訊，讓大面積底色不死板 */
+.paper-grain {
+  position: relative;
+  isolation: isolate;
+}
+.paper-grain::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.35;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.45 0 0 0 0 0.4 0 0 0 0 0.3 0 0 0 .08 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* 細格線背景，用在 hero */
+.ruled {
+  background-image:
+    linear-gradient(to right, var(--line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--line) 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 30%, #000 30%, transparent 75%);
+}
+
+/* 螢光筆標記 */
+.mark-risk {
+  background: linear-gradient(transparent 58%, color-mix(in oklab, var(--seal) 28%, transparent) 58%);
+  padding: 0 0.1em;
+}
+
+/* 進場動畫 */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.rise {
+  animation: rise 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.rise-1 { animation-delay: 0.08s; }
+.rise-2 { animation-delay: 0.16s; }
+.rise-3 { animation-delay: 0.24s; }
+.rise-4 { animation-delay: 0.4s; }
+
+@keyframes scan {
+  0% { transform: translateY(-10%); opacity: 0; }
+  15% { opacity: 1; }
+  85% { opacity: 1; }
+  100% { transform: translateY(1100%); opacity: 0; }
+}
+.scan-line {
+  animation: scan 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .rise, .scan-line { animation: none; }
+}
+
+/* FAQ details 箭頭 */
+details > summary { list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details[open] .faq-chevron { transform: rotate(45deg); }
