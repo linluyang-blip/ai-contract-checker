@@ -2,7 +2,18 @@ import { ApiError, GoogleGenAI, type Part } from "@google/genai";
 import mammoth from "mammoth";
 import type { ReviewResult } from "./types";
 
-export const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
+export const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash";
+/** 主模型忙碌時改用的備用模型；設成和主模型一樣就等於不用備用 */
+export const GEMINI_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash-lite";
+
+/** 每個模型最多試幾次（含第一次） */
+const ATTEMPTS_PER_MODEL = 2;
+/** 單次請求的逾時；模型塞車時可能卡很久才回 503，不能讓它一直等 */
+const ATTEMPT_TIMEOUT_MS = 45_000;
+/** 整個審查（含所有重試）的時間上限，要比 route 的 maxDuration 短 */
+const TOTAL_BUDGET_MS = 110_000;
+/** 剩下的時間不到這麼多，就不值得再發一次請求 */
+const MIN_ATTEMPT_MS = 15_000;
 
 const SYSTEM_PROMPT = `你是一位資深的合約審查律師，熟悉台灣民法與商業實務。
 請仔細審查使用者提供的合約，找出對簽約方不利或有風險的條款，並提出具體的修改建議。
@@ -77,10 +88,24 @@ export async function verifyApiKey(apiKey: string) {
   await createClient(apiKey).models.get({ model: GEMINI_MODEL });
 }
 
-export type GeminiErrorCode = "INVALID_API_KEY" | "QUOTA_EXCEEDED";
+export type GeminiErrorCode = "INVALID_API_KEY" | "QUOTA_EXCEEDED" | "SERVICE_BUSY";
 
-/** 把 Gemini 的錯誤轉成給使用者看的訊息；不是金鑰相關的錯誤回傳 null */
+/** 逾時（我們自己中止的請求） */
+function isTimeout(err: unknown) {
+  return err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError");
+}
+
+/** 伺服器端暫時性錯誤（塞車、內部錯誤、逾時），值得重試或換模型 */
+function isTransient(err: unknown) {
+  if (isTimeout(err)) return true;
+  return err instanceof ApiError && [500, 502, 503, 504].includes(err.status);
+}
+
+/** 把 Gemini 的錯誤轉成給使用者看的訊息；認不得的錯誤回傳 null */
 export function describeGeminiError(err: unknown): { code: GeminiErrorCode; message: string } | null {
+  if (isTransient(err)) {
+    return { code: "SERVICE_BUSY", message: "AI 服務目前太忙碌，已自動重試仍未成功，請過幾分鐘再試一次" };
+  }
   if (!(err instanceof ApiError)) return null;
   if (err.status === 401 || err.status === 403 || (err.status === 400 && /api[ _]?key/i.test(err.message))) {
     return { code: "INVALID_API_KEY", message: "Gemini API 金鑰無效或沒有權限，請到「設定」更新金鑰" };
@@ -109,23 +134,61 @@ async function toParts(buffer: Buffer, mimeType: string): Promise<Part[]> {
   return [{ text: `以下是合約全文：\n\n${text}` }];
 }
 
-export async function reviewContract(buffer: Buffer, mimeType: string, apiKey: string): Promise<ReviewResult> {
-  const response = await createClient(apiKey).models.generateContent({
-    model: GEMINI_MODEL,
-    contents: [
-      {
-        role: "user",
-        parts: [...(await toParts(buffer, mimeType)), { text: "請審查這份合約。" }],
-      },
-    ],
-    config: {
-      systemInstruction: SYSTEM_PROMPT,
-      responseMimeType: "application/json",
-      responseJsonSchema: RESPONSE_SCHEMA,
-    },
-  });
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  const raw = response.text;
-  if (!raw) throw new Error("Gemini 沒有回傳內容");
-  return JSON.parse(raw) as ReviewResult;
+/**
+ * 審查合約。遇到 Gemini 暫時性錯誤（503 塞車、5xx、逾時）會自動重試，
+ * 主模型重試仍失敗就改用備用模型；金鑰錯誤、額度用完這類錯誤則直接丟出，不重試。
+ * 回傳實際用到的模型，方便寫進紀錄。
+ */
+export async function reviewContract(
+  buffer: Buffer,
+  mimeType: string,
+  apiKey: string
+): Promise<{ result: ReviewResult; model: string }> {
+  const client = createClient(apiKey);
+  const contents = [
+    { role: "user", parts: [...(await toParts(buffer, mimeType)), { text: "請審查這份合約。" }] },
+  ];
+  const models = [...new Set([GEMINI_MODEL, GEMINI_FALLBACK_MODEL])];
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
+  let lastError: unknown;
+
+  for (const [modelIndex, model] of models.entries()) {
+    for (let attempt = 1; attempt <= ATTEMPTS_PER_MODEL; attempt++) {
+      const remaining = deadline - Date.now();
+      if (remaining < MIN_ATTEMPT_MS) throw lastError;
+
+      try {
+        const response = await client.models.generateContent({
+          model,
+          contents,
+          config: {
+            systemInstruction: SYSTEM_PROMPT,
+            responseMimeType: "application/json",
+            responseJsonSchema: RESPONSE_SCHEMA,
+            abortSignal: AbortSignal.timeout(Math.min(ATTEMPT_TIMEOUT_MS, remaining)),
+          },
+        });
+        const raw = response.text;
+        if (!raw) throw new Error("Gemini 沒有回傳內容");
+        return { result: JSON.parse(raw) as ReviewResult, model };
+      } catch (err) {
+        const isFallback = modelIndex > 0;
+        // 備用模型名稱失效（404）時，回報主模型的忙碌錯誤比較有意義
+        if (isFallback && lastError && err instanceof ApiError && err.status === 404) {
+          console.warn(`[reviewContract] 備用模型 ${model} 不存在，請檢查 GEMINI_FALLBACK_MODEL`);
+          throw lastError;
+        }
+        if (!isTransient(err)) throw err;
+
+        lastError = err;
+        const reason = err instanceof ApiError ? err.status : "timeout";
+        console.warn(`[reviewContract] ${model} 第 ${attempt} 次失敗（${reason}）`);
+        // 同一個模型再試之前稍等一下（2 秒），換模型則直接試
+        if (attempt < ATTEMPTS_PER_MODEL) await sleep(2000);
+      }
+    }
+  }
+  throw lastError;
 }

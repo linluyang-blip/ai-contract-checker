@@ -1,13 +1,14 @@
 import { del, put } from "@vercel/blob";
 import { connectDB } from "@/lib/mongodb";
-import { describeGeminiError, reviewContract, GEMINI_MODEL } from "@/lib/gemini";
+import { describeGeminiError, reviewContract } from "@/lib/gemini";
 import { getUserApiKey } from "@/lib/apiKey";
 import { getSessionUserId } from "@/lib/session";
 import { ACCEPTED_LABEL, MAX_FILE_SIZE, resolveMimeType } from "@/lib/types";
 import { ContractReview } from "@/models/ContractReview";
 import { toRecord } from "./serialize";
 
-export const maxDuration = 60;
+// Gemini 忙碌時會自動重試、換備用模型（上限 110 秒，見 lib/gemini.ts），這裡要留得比它長
+export const maxDuration = 120;
 
 const unauthorized = () => Response.json({ error: "請先登入" }, { status: 401 });
 
@@ -63,7 +64,7 @@ export async function POST(request: Request) {
     }
     if (upload.status === "rejected") throw upload.reason;
     const blob = upload.value;
-    const result = review.value;
+    const { result, model } = review.value;
 
     await connectDB();
     const doc = await ContractReview.create({
@@ -73,7 +74,7 @@ export async function POST(request: Request) {
       fileSize: file.size,
       blobUrl: blob.url,
       blobPathname: blob.pathname,
-      model: GEMINI_MODEL,
+      model,
       result,
     });
 
@@ -81,7 +82,7 @@ export async function POST(request: Request) {
   } catch (err) {
     const known = describeGeminiError(err);
     if (known) {
-      const status = known.code === "QUOTA_EXCEEDED" ? 429 : 400;
+      const status = known.code === "QUOTA_EXCEEDED" ? 429 : known.code === "SERVICE_BUSY" ? 503 : 400;
       return Response.json({ error: known.message, code: known.code }, { status });
     }
     console.error("[POST /api/reviews]", err);
